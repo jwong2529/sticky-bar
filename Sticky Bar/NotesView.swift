@@ -6,12 +6,19 @@
 //
 
 import SwiftUI
+import Combine
 
 struct NotesView: View {
-    @AppStorage("stickyBar") private var notesData: Data = Data()
-    @State private var attributedNotes = NSAttributedString()
+    private var notesURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("StickyBarNotes.data")
+    }
     
+    @State private var attributedNotes = NSAttributedString()
     @State private var textView: NSTextView?
+    
+    // Auto-save timer
+    @State private var saveTask: Task<Void, Never>?
     
     @FocusState private var focused: Bool
     @State private var hoveringClear = false
@@ -78,24 +85,48 @@ struct NotesView: View {
                 .fill(Color(nsColor: .windowBackgroundColor))
         )
         .onAppear(perform: loadNotes)
-        .onChange(of: attributedNotes) { saveNotes() }
+        // Regular typing: Wait then save
+        .onChange(of: attributedNotes) {
+            saveTask?.cancel()
+            saveTask = Task {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                saveNotes()
+            }
+        }
+        // Force save INSTANTLY if user clicks away or minimizes
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+            saveNotes()
+        }
+        // Force save INSTANTLY if app is quitting
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            saveNotes()
+        }
     }
     
     private func loadNotes() {
-        if let loaded = try? NSKeyedUnarchiver.unarchivedObject(
+        if let data = try? Data(contentsOf: notesURL),
+           let loaded = try? NSKeyedUnarchiver.unarchivedObject(
             ofClass: NSAttributedString.self,
-            from: notesData
-        ) {
+            from: data
+           ) {
             attributedNotes = loaded
         }
     }
     
     private func saveNotes() {
+        let contentToSave: NSAttributedString
+        
+        if let storage = textView?.textStorage {
+            contentToSave = NSAttributedString(attributedString: storage)
+        } else {
+            contentToSave = attributedNotes
+        }
+        
         if let data = try? NSKeyedArchiver.archivedData(
-            withRootObject: attributedNotes,
+            withRootObject: contentToSave,
             requiringSecureCoding: false
         ) {
-            notesData = data
+            try? data.write(to: notesURL)
         }
     }
     
@@ -113,7 +144,6 @@ struct NotesView: View {
         let attributed = attributedNotes
         let range = NSRange(location: 0, length: attributed.length)
         
-        // RTFD — (text + images + order)
         if let rtfd = try? attributed.data(
             from: range,
             documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]
@@ -121,7 +151,6 @@ struct NotesView: View {
             pb.setData(rtfd, forType: .rtfd)
         }
         
-        // RTF — fallback rich text
         if let rtf = try? attributed.data(
             from: range,
             documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
@@ -129,10 +158,8 @@ struct NotesView: View {
             pb.setData(rtf, forType: .rtf)
         }
         
-        // Plain text — fallback
         pb.setString(attributed.string, forType: .string)
         
-        // Image-only support
         if attributed.length == 1,
            let attachment = attributed.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment,
            let wrapper = attachment.fileWrapper,
@@ -150,7 +177,7 @@ struct NotesView: View {
     
     private func clearNotes() {
         attributedNotes = NSAttributedString()
-        notesData = Data()
+        try? FileManager.default.removeItem(at: notesURL)
         textView?.textStorage?.setAttributedString(NSAttributedString())
         
         didClear = true
@@ -158,7 +185,4 @@ struct NotesView: View {
             didClear = false
         }
     }
-    
 }
-
-
