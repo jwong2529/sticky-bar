@@ -86,7 +86,7 @@ struct NotesView: View {
         )
         .onAppear(perform: loadNotes)
         // Regular typing: Wait then save
-        .onChange(of: attributedNotes) {
+        .onChange(of: attributedNotes) { _ in
             saveTask?.cancel()
             saveTask = Task {
                 try? await Task.sleep(nanoseconds: 500_000_000)
